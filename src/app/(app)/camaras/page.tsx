@@ -36,7 +36,8 @@ import { Input } from '@/components/ui/input';
 import * as XLSX from 'xlsx';
 import { parseTemperatureExcel } from '@/lib/fall-creek-utils';
 import { getVitafoodProductColor, hslToHsla, resolveVitafoodMaterialCode, formatVitafoodMaterialLabel } from '@/lib/vitafood-colors';
-import { isOlmue } from '@/lib/clients';
+import { isFallCreek, isVitafood, isOlmue, isJelinek } from '@/lib/clients';
+import { type OtherClientColorMode, OTHER_CLIENT_COLOR_MODES, buildOtherClientColorMap, getOtherClientFallbackColor } from '@/lib/chamber-colors';
 
 
 
@@ -99,7 +100,16 @@ const isVitafoodOrPackagingItemStatic = (item: StoredItem) => {
   return name.includes('VITAFOOD') || id.includes('VITAFOOD') || name.includes('EMBALAJE') || id.includes('EMBALAJE');
 };
 
-const getItemColorKey = (item: StoredItem) => {
+const isSmallOtherClientItem = (item: StoredItem): boolean => {
+  if (item.type !== 'otherFruit') return false;
+  if (isFallCreekItem(item) || isFallCreek(item.ownerName) || isFallCreek(item.exporterId)) return false;
+  if (isVitafoodOrPackagingItemStatic(item) || isVitafood(item.ownerName) || isVitafood(item.exporterId)) return false;
+  if (isOlmue(item.ownerName) || isOlmue(item.exporterId)) return false;
+  if (isJelinek(item.ownerName) || isJelinek(item.exporterId)) return false;
+  return true;
+};
+
+const getItemColorKey = (item: StoredItem, otherClientMode: OtherClientColorMode = 'lote') => {
   if (isFallCreekItem(item)) {
     return `${item.type}-${item.lotIdForColor}`;
   }
@@ -108,6 +118,19 @@ const getItemColorKey = (item: StoredItem) => {
     return `vitafood-prod-${resolvedCode}`;
   }
   if (item.type === 'otherFruit') {
+    if (isSmallOtherClientItem(item)) {
+      if (otherClientMode === 'cliente') {
+        const clientKey = (item.exporterId || item.ownerName || 'SOCIO').trim().toUpperCase();
+        return `other-client-${clientKey}`;
+      }
+      if (otherClientMode === 'variedad') {
+        const prodKey = (item.varietyOrProduct || item.productName || item.variety || item.productCode || 'SIN-PRODUCTO').trim().toUpperCase();
+        return `other-prod-${prodKey}`;
+      }
+      const clientScope = (item.exporterId || item.ownerName || 'SOCIO').trim().toUpperCase();
+      const lotKey = (item.clientLotId || item.documentNumber || item.document || item.receptionId || '').trim().toUpperCase();
+      return lotKey ? `other-lot-${clientScope}-${lotKey}` : `other-lot-${clientScope}`;
+    }
     // Si tiene documento o recepción, diferenciamos por recepción/documento para fácil identificación visual
     const docKey = (item.documentNumber || item.document || item.receptionId || '').trim();
     if (docKey) {
@@ -159,6 +182,7 @@ export default function CamarasPage() {
   const [latestTemperatures, setLatestTemperatures] = React.useState<Record<string, ChamberTemperature | null>>({});
   const { toast } = useToast();
   const [showChamberStatus, setShowChamberStatus] = React.useState(true);
+  const [chamberColorModes, setChamberColorModes] = React.useState<Record<string, OtherClientColorMode>>({});
   const [importingTemps, setImportingTemps] = React.useState(false);
   const tempFileInputRef = React.useRef<HTMLInputElement>(null);
 
@@ -1153,6 +1177,18 @@ export default function CamarasPage() {
                     const isColsPQRSEnabled = chamberId === 'CAMARA-4' && !!chamberSettings?.find(s => s.id === chamberId)?.colsPQRSEnabled;
                     const effectiveConfig = getEffectiveChamberConfig(config, isRow13Enabled, isColsKLEnabled, isColsPQREnabled, isColsPQRSEnabled);
                     const activeRows = isRow13Enabled ? effectiveConfig.rows : effectiveConfig.rows.filter((r: number) => r !== 13 && r !== 14 && r !== 15);
+                    const currentColorMode: OtherClientColorMode = chamberColorModes[chamberId] || 'lote';
+                    const chamberAllItems = Object.values(storedItemsByChamber[chamberId] || {}).flat();
+                    const otherSmallClientItems = chamberAllItems.filter(isSmallOtherClientItem);
+                    const otherClientColorMap = buildOtherClientColorMap(
+                      otherSmallClientItems.map(i => getItemColorKey(i, currentColorMode))
+                    );
+                    const resolveItemColor = (item: StoredItem) => {
+                      const key = getItemColorKey(item, currentColorMode);
+                      return isSmallOtherClientItem(item)
+                        ? (otherClientColorMap.get(key) || getOtherClientFallbackColor(key))
+                        : getColorForLot(key);
+                    };
                     return (
                         <AccordionItem value={chamberId} key={chamberId}>
                             <div className="flex flex-col sm:flex-row w-full items-start sm:items-center justify-between pr-4">
@@ -1172,7 +1208,7 @@ export default function CamarasPage() {
                                                 className="scale-75 data-[state=checked]:bg-amber-500"
                                             />
                                             <label htmlFor={`row13-${chamberId}`} className="text-[10px] font-black uppercase tracking-wider text-muted-foreground cursor-pointer select-none">
-                                                {chamberId === 'CAMARA-4' ? 'Filas 13 a 15' : 'Fila 13 y 14'}
+                                                {(chamberId === 'CAMARA-3' || chamberId === 'CAMARA-4') ? 'Filas 13 a 15' : 'Fila 13 y 14'}
                                             </label>
                                         </div>
                                         {chamberId === 'CAMARA-3' && (
@@ -1226,30 +1262,62 @@ export default function CamarasPage() {
                             </div>
                             <AccordionContent>
                                 <div className="p-2 sm:p-4 bg-muted/50 rounded-b-lg border border-t-0">
-                                    {isMaestro && (
-                                        <div className="flex justify-end mb-4">
-                                            <AlertDialog>
-                                                <AlertDialogTrigger asChild>
-                                                    <Button variant="destructive" size="sm">
-                                                        <Trash2 className="mr-2 h-4 w-4" />
-                                                        Limpiar Stock Cámara
-                                                    </Button>
-                                                </AlertDialogTrigger>
-                                                <AlertDialogContent>
-                                                    <AlertDialogHeader>
-                                                        <AlertDialogTitle>¿Está seguro de limpiar el stock de la {config.name}?</AlertDialogTitle>
-                                                        <AlertDialogDescription>
-                                                        Esta acción eliminará permanentemente todos los lotes almacenados en esta cámara (productores y clientes). Esta acción no se puede deshacer.
-                                                        </AlertDialogDescription>
-                                                    </AlertDialogHeader>
-                                                    <AlertDialogFooter>
-                                                        <AlertDialogCancel>Cancelar</AlertDialogCancel>
-                                                        <AlertDialogAction onClick={() => handleClearChamberStock(chamberId)} className="bg-destructive hover:bg-destructive/90">
-                                                        Sí, Limpiar Cámara
-                                                        </AlertDialogAction>
-                                                    </AlertDialogFooter>
-                                                </AlertDialogContent>
-                                            </AlertDialog>
+                                    {(otherSmallClientItems.length > 0 || isMaestro) && (
+                                        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 mb-3">
+                                            {otherSmallClientItems.length > 0 && (
+                                                <div className="flex items-center gap-2 bg-background/90 border rounded-lg px-2.5 py-1 shadow-xs">
+                                                    <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground select-none">
+                                                        Visualización:
+                                                    </span>
+                                                    <div className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5" role="group" aria-label={`Modo de color ${config.name}`}>
+                                                        {OTHER_CLIENT_COLOR_MODES.map((mode) => {
+                                                            const active = currentColorMode === mode.value;
+                                                            return (
+                                                                <button
+                                                                    key={mode.value}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    onClick={() =>
+                                                                        setChamberColorModes(prev => ({ ...prev, [chamberId]: mode.value }))
+                                                                    }
+                                                                    className={cn(
+                                                                        "px-2.5 py-1 text-xs font-semibold rounded-sm transition-colors cursor-pointer",
+                                                                        active
+                                                                            ? "bg-[#004b8d] text-white shadow-xs"
+                                                                            : "text-muted-foreground hover:text-foreground"
+                                                                    )}
+                                                                >
+                                                                    {mode.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            )}
+                                            {isMaestro && (
+                                                <AlertDialog>
+                                                    <AlertDialogTrigger asChild>
+                                                        <Button variant="destructive" size="sm">
+                                                            <Trash2 className="mr-2 h-4 w-4" />
+                                                            Limpiar Stock Cámara
+                                                        </Button>
+                                                    </AlertDialogTrigger>
+                                                    <AlertDialogContent>
+                                                        <AlertDialogHeader>
+                                                            <AlertDialogTitle>¿Está seguro de limpiar el stock de la {config.name}?</AlertDialogTitle>
+                                                            <AlertDialogDescription>
+                                                            Esta acción eliminará permanentemente todos los lotes almacenados en esta cámara (productores y clientes). Esta acción no se puede deshacer.
+                                                            </AlertDialogDescription>
+                                                        </AlertDialogHeader>
+                                                        <AlertDialogFooter>
+                                                            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                                                            <AlertDialogAction onClick={() => handleClearChamberStock(chamberId)} className="bg-destructive hover:bg-destructive/90">
+                                                            Sí, Limpiar Cámara
+                                                            </AlertDialogAction>
+                                                        </AlertDialogFooter>
+                                                    </AlertDialogContent>
+                                                </AlertDialog>
+                                            )}
                                         </div>
                                     )}
                                     {(() => {
@@ -1321,6 +1389,82 @@ export default function CamarasPage() {
                                             </div>
                                         );
                                     })()}
+                                    {(() => {
+                                        if (otherSmallClientItems.length === 0) return null;
+
+                                        const uniqueGroups = new Map<string, {
+                                            key: string;
+                                            primaryLabel: string;
+                                            secondaryLabel?: string;
+                                            color: string;
+                                            count: number;
+                                            unit: string;
+                                        }>();
+
+                                        otherSmallClientItems.forEach(item => {
+                                            const key = getItemColorKey(item, currentColorMode);
+                                            const color = resolveItemColor(item);
+                                            let primaryLabel = '';
+                                            let secondaryLabel: string | undefined;
+
+                                            if (currentColorMode === 'cliente') {
+                                                primaryLabel = item.ownerName || 'Socio';
+                                                if (item.exporterId && item.exporterId.trim().toUpperCase() !== (item.ownerName || '').trim().toUpperCase()) {
+                                                    secondaryLabel = item.exporterId.trim();
+                                                }
+                                            } else if (currentColorMode === 'variedad') {
+                                                primaryLabel = item.varietyOrProduct || item.productName || item.variety || item.productCode || 'Sin Producto';
+                                            } else {
+                                                const lotId = item.clientLotId?.trim();
+                                                const docRef = (item.documentNumber || item.document || '').trim();
+                                                primaryLabel = lotId ? `Lote: ${lotId}` : `Doc: ${docRef || 'S/N'}`;
+                                                secondaryLabel = item.ownerName || undefined;
+                                            }
+
+                                            if (!uniqueGroups.has(key)) {
+                                                uniqueGroups.set(key, {
+                                                    key,
+                                                    primaryLabel,
+                                                    secondaryLabel,
+                                                    color,
+                                                    count: item.quantity,
+                                                    unit: item.unit,
+                                                });
+                                            } else {
+                                                uniqueGroups.get(key)!.count += item.quantity;
+                                            }
+                                        });
+
+                                        const entries = Array.from(uniqueGroups.values());
+                                        const legendTitle =
+                                            currentColorMode === 'cliente'
+                                                ? `Otros Clientes · Cliente (${entries.length}):`
+                                                : currentColorMode === 'variedad'
+                                                    ? `Otros Clientes · Variedad (${entries.length}):`
+                                                    : `Otros Clientes · Lote (${entries.length}):`;
+
+                                        return (
+                                            <div className="mb-3 p-2.5 bg-background/90 rounded-lg border shadow-xs flex flex-wrap items-center gap-2 max-h-24 overflow-y-auto">
+                                                <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground mr-1">
+                                                    {legendTitle}
+                                                </span>
+                                                {entries.map(entry => (
+                                                    <div key={entry.key} className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold bg-muted/40">
+                                                        <span className="w-3 h-3 rounded-full shrink-0 shadow-xs border border-black/20" style={{ backgroundColor: entry.color }} />
+                                                        <span className="truncate max-w-[200px]" title={entry.primaryLabel}>{entry.primaryLabel}</span>
+                                                        {entry.secondaryLabel && (
+                                                            <span className={cn("text-[10px] text-muted-foreground", currentColorMode === 'cliente' ? "font-mono" : "font-normal")}>
+                                                                {currentColorMode === 'cliente' ? `(${entry.secondaryLabel})` : `(${entry.secondaryLabel})`}
+                                                            </span>
+                                                        )}
+                                                        <span className="text-[10px] text-muted-foreground font-mono">
+                                                            ({entry.count} {entry.unit.toLowerCase()})
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        );
+                                    })()}
                                     <div className="overflow-x-auto">
                                         <div className="grid gap-1" style={{ 
                                             gridTemplateRows: `repeat(${activeRows.length}, minmax(0, 1fr))`,
@@ -1355,7 +1499,7 @@ export default function CamarasPage() {
                                           const occupancyPercentage = isOccupied ? (totalBins + totalPallets) / coordCapacity * 100 : 0;
 
                                           const uniqueLotIds = Array.from(new Set(itemsInCoord.map(item => `${item.type}-${item.lotIdForColor}`)));
-                                          const uniqueColorKeys = Array.from(new Set(itemsInCoord.map(item => getItemColorKey(item))));
+                                          const uniqueColorKeys = Array.from(new Set(itemsInCoord.map(item => getItemColorKey(item, currentColorMode))));
                                           const isMixed = uniqueColorKeys.length > 1;
 
                                           let cellStyle: React.CSSProperties = {};
@@ -1363,8 +1507,7 @@ export default function CamarasPage() {
 
                                           if (isOccupied && firstItem) {
                                               if (!isMixed) {
-                                                  const colorKey = getItemColorKey(firstItem);
-                                                  const color = getColorForLot(colorKey);
+                                                  const color = resolveItemColor(firstItem);
                                                   cellStyle = {
                                                       '--lot-color': color,
                                                       '--lot-color-border': hslToHsla(color, 0.7),
@@ -1378,9 +1521,9 @@ export default function CamarasPage() {
                                               } else {
                                                   // Group quantities by color key to calculate relative slice percentages
                                                   const lotQuantities = uniqueColorKeys.map(colorKey => {
-                                                      const itemsForLot = itemsInCoord.filter(item => getItemColorKey(item) === colorKey);
+                                                      const itemsForLot = itemsInCoord.filter(item => getItemColorKey(item, currentColorMode) === colorKey);
                                                       const totalQty = itemsForLot.reduce((sum, item) => sum + item.quantity, 0);
-                                                      return { lotId: colorKey, quantity: totalQty, color: getColorForLot(colorKey) };
+                                                      return { lotId: colorKey, quantity: totalQty, color: resolveItemColor(itemsForLot[0]) };
                                                   });
                                                   // Sort alphabetically to maintain stable color slice ordering
                                                   lotQuantities.sort((a, b) => safeStringCompare(a.lotId, b.lotId));
@@ -1462,7 +1605,7 @@ export default function CamarasPage() {
                                                                     {firstItem && (
                                                                         <span 
                                                                             className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/20 inline-block shadow-xs" 
-                                                                            style={{ backgroundColor: getColorForLot(getItemColorKey(firstItem)) }} 
+                                                                            style={{ backgroundColor: resolveItemColor(firstItem) }} 
                                                                         />
                                                                     )}
                                                                     <p className="text-sm font-semibold truncate">
@@ -1505,7 +1648,7 @@ export default function CamarasPage() {
                                                                <div className="space-y-2 max-h-36 overflow-y-auto">
                                                                    {itemsInCoord.map((item, idx) => {
                                                                         const canEditObs = item.type === 'otherFruit' && item.ownerName?.toUpperCase() !== 'FALL CREEK';
-                                                                        const itemColor = getColorForLot(getItemColorKey(item));
+                                                                        const itemColor = resolveItemColor(item);
                                                                         return (
                                                                             <div key={idx} className="text-xs border-b border-dashed pb-1.5 last:border-0 last:pb-0">
                                                                                 <div className="flex justify-between items-center">

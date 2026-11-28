@@ -48,7 +48,7 @@ export const getEffectiveChamberConfig = (
   if (chamberConfig.id === 'CAMARA-3' && colsKLEnabled) {
     if (!columns.some(c => c.name === 'K')) {
       columns = [...columns, { name: 'K', id: 'K' }, { name: 'L', id: 'L' }];
-      blocked.push('K13', 'K14', 'L13', 'L14');
+      blocked.push('K13', 'K14', 'K15', 'L13', 'L14', 'L15');
       capacity = capacity + 160;
     }
   }

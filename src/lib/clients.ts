@@ -65,6 +65,19 @@ export function isOlmue(input: ClientInput): boolean {
 }
 
 /**
+ * Determina si una entidad, nombre o ID corresponde al cliente Jelinek.
+ */
+export function isJelinek(input: ClientInput): boolean {
+  if (!input) return false;
+  if (typeof input === 'string') {
+    return input.trim().toUpperCase().includes('JELINEK');
+  }
+  const name = (input.name || input.clientName || input.ownerName || '').trim().toUpperCase();
+  const id = (input.clientId || input.id || '').trim().toUpperCase();
+  return name.includes('JELINEK') || id.includes('JELINEK');
+}
+
+/**
  * Calcula la equivalencia en bins según el cliente y la unidad de almacenamiento.
  * 
  * Reglas de negocio:

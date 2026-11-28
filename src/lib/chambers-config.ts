@@ -97,6 +97,7 @@ export const getAllowedComodinCols = (
 };
 
 const blocked1to3 = generateComodinBlocked(columns1to3);
+const blocked3 = generateComodinBlocked4(columns1to3);
 const blocked4 = generateComodinBlocked4(columns4to6);
 const blocked4to6 = generateComodinBlocked(columns4to6);
 
@@ -122,8 +123,8 @@ export const chambersConfig: ChambersConfig = {
         name: 'CÁMARA 3',
         capacity: 800,
         columns: columns1to3,
-        rows,
-        blocked: blocked1to3,
+        rows: rowsChamber4,
+        blocked: blocked3,
     },
     'CAMARA-4': {
         id: 'CAMARA-4',
