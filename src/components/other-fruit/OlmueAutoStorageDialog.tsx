@@ -23,8 +23,9 @@ import { Badge } from '@/components/ui/badge';
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import { Loader2, Zap, AlertCircle, CheckCircle2, Warehouse, ArrowRight, Layers } from 'lucide-react';
 import { chambersConfig } from '@/lib/chambers-config';
-import { getEffectiveChamberConfig, getSortedCoordinates, safeToDate } from '@/lib/utils';
+import { getEffectiveChamberConfig, getSortedCoordinates, safeToDate, cn } from '@/lib/utils';
 import { isOlmue } from '@/lib/clients';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 import { cleanFirestoreObject } from '@/lib/vitafood-utils';
 import { useFirestore, useUser } from '@/firebase';
 import { doc, updateDoc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -58,6 +59,15 @@ export function OlmueAutoStorageDialog({
   const [selectedReceptionId, setSelectedReceptionId] = React.useState<string>('');
   const [selectedChamberId, setSelectedChamberId] = React.useState<string>('CAMARA-4');
   const [startCoordinate, setStartCoordinate] = React.useState<string>('A1');
+
+  // Estado sanitario de segregación de inocuidad
+  const sanitaryMap = React.useMemo(() => {
+    return computeChamberSanitaryMap(chamberLots, receptions);
+  }, [chamberLots, receptions]);
+
+  const currentChamberSanitary = React.useMemo(() => {
+    return checkSanitaryCompatibility(selectedChamberId, 'fruit', sanitaryMap);
+  }, [selectedChamberId, sanitaryMap]);
 
   // 1. Filtrar recepciones pendientes de Olmué
   const olmuePendingReceptions = React.useMemo(() => {
@@ -218,6 +228,17 @@ export function OlmueAutoStorageDialog({
       };
     }
 
+    if (currentChamberSanitary.isIncompatible) {
+      return {
+        canStore: false,
+        error: `Incompatibilidad Sanitaria (Inocuidad): ${currentChamberSanitary.reason}. La cámara seleccionada contiene embalajes y no puede recibir fruta.`,
+        freeCoords: [],
+        assignedCoords: [],
+        totalNeeded: selectedReceptionData.totalPendingPallets,
+        skippedCoords: [],
+      };
+    }
+
     const totalNeeded = selectedReceptionData.totalPendingPallets;
     const startIndex = allSequentialCoords.indexOf(startCoordinate);
 
@@ -278,7 +299,16 @@ export function OlmueAutoStorageDialog({
 
   // 6. Confirmación del Almacenamiento Automático
   const handleConfirmAutoStore = async () => {
-    if (!firestore || !selectedReceptionData || !calculation.canStore) return;
+    if (!firestore || !selectedReceptionData || !calculation.canStore || currentChamberSanitary.isIncompatible) {
+      if (currentChamberSanitary.isIncompatible) {
+        toast({
+          variant: 'destructive',
+          title: 'Incompatibilidad Sanitaria (Inocuidad)',
+          description: `Regla de Inocuidad: ${currentChamberSanitary.reason}. No se permite almacenar fruta en una cámara con embalajes.`
+        });
+      }
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -442,11 +472,21 @@ export function OlmueAutoStorageDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {Object.keys(chambersConfig).map(chId => (
-                      <SelectItem key={chId} value={chId} className="text-xs font-medium">
-                        {chambersConfig[chId].name || chId}
-                      </SelectItem>
-                    ))}
+                    {Object.keys(chambersConfig).map(chId => {
+                      const check = checkSanitaryCompatibility(chId, 'fruit', sanitaryMap);
+                      return (
+                        <SelectItem key={chId} value={chId} disabled={check.isIncompatible} className="text-xs font-medium">
+                          <span className={cn(check.isIncompatible && "text-muted-foreground line-through opacity-60")}>
+                            {chambersConfig[chId].name || chId}
+                          </span>
+                          {check.isIncompatible && (
+                            <span className="text-[10px] text-destructive ml-1.5 font-bold">
+                              ⚠️ [{check.reason}]
+                            </span>
+                          )}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
               </div>

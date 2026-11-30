@@ -12,8 +12,9 @@ import type { ChamberLot, OtherFruitReception } from '@/lib/types';
 import { chambersConfig } from '@/lib/chambers-config';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestoreCollection } from '@/hooks/use-firestore-collection';
-import { naturalSort, getEffectiveChamberConfig } from '@/lib/utils';
-import { isFallCreek, isVitafood, binsPerUnit } from '@/lib/clients';
+import { naturalSort, getEffectiveChamberConfig, cn } from '@/lib/utils';
+import { isFallCreek, isVitafood, isPackaging, binsPerUnit } from '@/lib/clients';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 import type { ClientStorageConfig } from '@/lib/types';
 
 // This will represent a single, located item from an OtherFruitReception
@@ -70,45 +71,25 @@ export function RelocateOtherFruitDialog({
   const targetChamberId = form.watch('targetChamberId');
 
   const isItemPackaging = Boolean(
+    isPackaging(item) ||
     item?.clientName?.toUpperCase().includes('VITAFOOD') ||
     item?.clientName?.toUpperCase().includes('EMBALAJE')
   );
 
   const chamberSanitaryMap = React.useMemo(() => {
-    const map = new Map<string, { hasFruit: boolean; hasPackaging: boolean }>();
-    Object.keys(chambersConfig).forEach(chId => {
-      map.set(chId, { hasFruit: false, hasPackaging: false });
-    });
-
-    (allChamberLots || []).forEach(lot => {
-      if (lot.status === 'Almacenado' && lot.chamberId && lot.binCount > 0) {
-        const entry = map.get(lot.chamberId);
-        if (entry) entry.hasFruit = true;
-      }
-    });
-
-    (allOtherFruitReceptions || []).forEach(reception => {
-      const isPkg = reception.clientName?.toUpperCase().includes('VITAFOOD') || reception.clientName?.toUpperCase().includes('EMBALAJE');
-      (reception.items || []).forEach(it => {
-        if (it.status === 'Almacenado' && it.storageLocation?.chamberId && it.quantity > 0) {
-          const entry = map.get(it.storageLocation.chamberId);
-          if (entry) {
-            if (isPkg) entry.hasPackaging = true;
-            else entry.hasFruit = true;
-          }
-        }
-      });
-    });
-
-    return map;
+    return computeChamberSanitaryMap(allChamberLots, allOtherFruitReceptions);
   }, [allChamberLots, allOtherFruitReceptions]);
 
   const { availableCoordinates } = React.useMemo(() => {
     if (!targetChamberId) return { availableCoordinates: [] };
 
-    const sanitary = chamberSanitaryMap.get(targetChamberId);
-    if (isItemPackaging && sanitary?.hasFruit) return { availableCoordinates: [] };
-    if (!isItemPackaging && sanitary?.hasPackaging) return { availableCoordinates: [] };
+    // Regla de Inocuidad bidireccional
+    const check = checkSanitaryCompatibility(
+      targetChamberId,
+      isItemPackaging ? 'packaging' : 'fruit',
+      chamberSanitaryMap
+    );
+    if (check.isIncompatible) return { availableCoordinates: [] };
 
     const rawChamberConfig = chambersConfig[targetChamberId];
     if (!rawChamberConfig) return { availableCoordinates: [] };
@@ -194,6 +175,19 @@ export function RelocateOtherFruitDialog({
         toast({ variant: 'destructive', title: 'Error', description: 'La ubicación de destino no puede ser la misma que la de origen.'});
         return;
     }
+    const check = checkSanitaryCompatibility(
+      values.targetChamberId,
+      isItemPackaging ? 'packaging' : 'fruit',
+      chamberSanitaryMap
+    );
+    if (check.isIncompatible) {
+      toast({
+        variant: 'destructive',
+        title: 'Incompatibilidad Sanitaria (Inocuidad)',
+        description: `Regla de Inocuidad: ${check.reason}. No se permite mezclar fruta con embalajes.`
+      });
+      return;
+    }
     onRelocate(values);
   };
 
@@ -227,9 +221,25 @@ export function RelocateOtherFruitDialog({
                       </SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {Object.values(chambersConfig).map(chamber => (
-                        <SelectItem key={chamber.id} value={chamber.id}>{chamber.name}</SelectItem>
-                      ))}
+                      {Object.values(chambersConfig).map(chamber => {
+                        const check = checkSanitaryCompatibility(
+                          chamber.id,
+                          isItemPackaging ? 'packaging' : 'fruit',
+                          chamberSanitaryMap
+                        );
+                        return (
+                          <SelectItem key={chamber.id} value={chamber.id} disabled={check.isIncompatible}>
+                            <span className={cn(check.isIncompatible && "text-muted-foreground line-through opacity-60")}>
+                              {chamber.name}
+                            </span>
+                            {check.isIncompatible && (
+                              <span className="text-[10px] text-destructive ml-1.5 font-bold">
+                                ⚠️ [{check.reason}]
+                              </span>
+                            )}
+                          </SelectItem>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
                   <FormMessage />

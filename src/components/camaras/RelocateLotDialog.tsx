@@ -14,7 +14,9 @@ import { chambersConfig } from '@/lib/chambers-config';
 import { Alert, AlertDescription } from '../ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestoreCollection } from '@/hooks/use-firestore-collection';
-import { naturalSort, getEffectiveChamberConfig } from '@/lib/utils';
+import { naturalSort, getEffectiveChamberConfig, cn } from '@/lib/utils';
+import { isPackaging as isPackagingHelper } from '@/lib/clients';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 import type { ClientStorageConfig, Exporter } from '@/lib/types';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
@@ -64,7 +66,7 @@ export function RelocateLotDialog({
     const name = (first.ownerName || '').toUpperCase();
     const id = (first.exporterId || '').toUpperCase();
     if (name.includes('FALL CREEK') || id.includes('FALL CREEK')) return false;
-    if (name.includes('VITAFOOD') || id.includes('VITAFOOD') || name.includes('EMBALAJE') || id.includes('EMBALAJE')) return true;
+    if (isPackagingHelper(first) || name.includes('VITAFOOD') || id.includes('VITAFOOD') || name.includes('EMBALAJE') || id.includes('EMBALAJE')) return true;
     const client = (exporters || []).find(e => e.exporterId === first.exporterId || e.name.toUpperCase() === name);
     return client?.type?.toUpperCase() === 'EMBALAJE';
   }, [lotsInCoordinate, exporters]);
@@ -87,8 +89,22 @@ export function RelocateLotDialog({
   const watchQuantityToRelocate = form.watch('quantityToRelocate');
   const watchSelectedItemIds = form.watch('selectedItemIds') || [];
 
+  const sanitaryMap = React.useMemo(() => {
+    return computeChamberSanitaryMap(allChamberLots, allOtherFruitReceptions);
+  }, [allChamberLots, allOtherFruitReceptions]);
+
   const { availableCoordinates, occupancyMap } = React.useMemo(() => {
     if (!targetChamberId) return { availableCoordinates: [], occupancyMap: new Map() };
+
+    // Regla de Inocuidad bidireccional para reubicaciones en cámaras
+    const sanitaryCheck = checkSanitaryCompatibility(
+      targetChamberId,
+      isPackaging ? 'packaging' : 'fruit',
+      sanitaryMap
+    );
+    if (sanitaryCheck.isIncompatible) {
+      return { availableCoordinates: [], occupancyMap: new Map() };
+    }
 
     const rawChamberConfig = chambersConfig[targetChamberId];
     if (!rawChamberConfig) return { availableCoordinates: [], occupancyMap: new Map() };
@@ -152,6 +168,7 @@ export function RelocateLotDialog({
     allOtherFruitReceptions.forEach(reception => {
         const isFC = reception.clientName?.toUpperCase() === 'FALL CREEK';
         const isPkg = Boolean(
+          isPackagingHelper(reception) ||
           reception.clientName?.toUpperCase().includes('VITAFOOD') ||
           reception.clientId?.toUpperCase().includes('VITAFOOD') ||
           reception.clientName?.toUpperCase().includes('EMBALAJE') ||
@@ -403,6 +420,20 @@ export function RelocateLotDialog({
         }
     }
 
+    const sanitarySubmitCheck = checkSanitaryCompatibility(
+      values.targetChamberId,
+      isPackaging ? 'packaging' : 'fruit',
+      sanitaryMap
+    );
+    if (sanitarySubmitCheck.isIncompatible) {
+      toast({
+        variant: 'destructive',
+        title: 'Incompatibilidad Sanitaria (Inocuidad)',
+        description: `Regla de Inocuidad: ${sanitarySubmitCheck.reason}. No se permite mezclar fruta con embalajes.`
+      });
+      return;
+    }
+
     onRelocate({
         targetChamberId: values.targetChamberId,
         targetCoordinate: values.targetCoordinate,
@@ -537,9 +568,21 @@ export function RelocateLotDialog({
                       </SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {Object.values(chambersConfig).map(chamber => (
-                        <SelectItem key={chamber.id} value={chamber.id}>{chamber.name}</SelectItem>
-                      ))}
+                      {Object.values(chambersConfig).map(chamber => {
+                        const check = checkSanitaryCompatibility(chamber.id, isPackaging ? 'packaging' : 'fruit', sanitaryMap);
+                        return (
+                          <SelectItem key={chamber.id} value={chamber.id} disabled={check.isIncompatible}>
+                            <span className={cn(check.isIncompatible && "text-muted-foreground line-through opacity-60")}>
+                              {chamber.name}
+                            </span>
+                            {check.isIncompatible && (
+                              <span className="text-[10px] text-destructive ml-1.5 font-bold">
+                                ⚠️ [{check.reason}]
+                              </span>
+                            )}
+                          </SelectItem>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
                   <FormMessage />

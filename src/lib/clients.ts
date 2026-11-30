@@ -78,6 +78,34 @@ export function isJelinek(input: ClientInput): boolean {
 }
 
 /**
+ * Determina si una entidad, nombre o ID corresponde al cliente Hortifeeds.
+ */
+export function isHortifeeds(input: ClientInput): boolean {
+  if (!input) return false;
+  if (typeof input === 'string') {
+    return input.trim().toUpperCase().includes('HORTIFEEDS');
+  }
+  const name = (input.name || input.clientName || input.ownerName || '').trim().toUpperCase();
+  const id = (input.clientId || input.id || '').trim().toUpperCase();
+  return name.includes('HORTIFEEDS') || id.includes('HORTIFEEDS') || id === '77057352-1' || id === 'XV8RZA58FB27WJTMJUA6';
+}
+
+/**
+ * Determina si una entidad, recepción o ítem corresponde a embalajes / insumos (Vitafoods, Hortifeeds o embalaje genérico).
+ */
+export function isPackaging(input: ClientInput): boolean {
+  if (!input) return false;
+  if (isVitafood(input) || isHortifeeds(input)) return true;
+  if (typeof input === 'string') {
+    const upper = input.trim().toUpperCase();
+    return upper.includes('EMBALAJE') || upper.includes('VITAFOOD') || upper.includes('HORTIFEEDS');
+  }
+  const name = (input.name || input.clientName || input.ownerName || '').trim().toUpperCase();
+  const id = (input.clientId || input.id || '').trim().toUpperCase();
+  return name.includes('EMBALAJE') || id.includes('EMBALAJE') || name.includes('HORTIFEEDS') || id.includes('HORTIFEEDS') || name.includes('VITAFOOD') || id.includes('VITAFOOD');
+}
+
+/**
  * Calcula la equivalencia en bins según el cliente y la unidad de almacenamiento.
  * 
  * Reglas de negocio:

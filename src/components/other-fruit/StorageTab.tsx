@@ -27,7 +27,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { notifyPalletLogStored } from '@/lib/telegram';
 import { ChevronDown } from 'lucide-react';
 import { cleanFirestoreObject } from '@/lib/vitafood-utils';
-import { isFallCreek, isOlmue, binsPerUnit } from '@/lib/clients';
+import { isFallCreek, isOlmue, isPackaging, binsPerUnit } from '@/lib/clients';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 import { useOfflineSync, OfflineSyncIndicator } from './OfflineSyncIndicator';
 import { applyOfflineQueueToManifest, enqueueOfflineAction } from '@/lib/vitafood-offline-sync';
 import { OlmueAutoStorageDialog } from './OlmueAutoStorageDialog';
@@ -123,8 +124,8 @@ export function OtherFruitStorageTab({ clientId: fixedClientId, onlyPackaging }:
   const isPackagingClient = React.useCallback((r: OtherFruitReception | { clientId?: string; clientName?: string }) => {
     const name = String(r.clientName || '').toUpperCase();
     const id = String(r.clientId || '').toUpperCase();
-    const foundOtherClient = otherClients?.find(c => c.clientId === r.clientId);
-    return name.includes('VITAFOOD') || id.includes('VITAFOOD') || name.includes('EMBALAJE') || foundOtherClient?.type?.toLowerCase() === 'embalaje';
+    const foundOtherClient = otherClients?.find(c => c.clientId === r.clientId || c.id === r.clientId);
+    return isPackaging(r) || name.includes('VITAFOOD') || id.includes('VITAFOOD') || name.includes('EMBALAJE') || foundOtherClient?.type?.toLowerCase() === 'embalaje';
   }, [otherClients]);
 
   const allConsolidatedItems = React.useMemo(() => {
@@ -232,40 +233,8 @@ export function OtherFruitStorageTab({ clientId: fixedClientId, onlyPackaging }:
   }, [effectiveOtherFruitReceptions, packagingReceptions, onlyPackaging, isPackagingClient]);
 
   const chamberSanitaryMap = React.useMemo(() => {
-    const map = new Map<string, { hasFruit: boolean; hasPackaging: boolean }>();
-    Object.keys(chambersConfig).forEach(chId => {
-      map.set(chId, { hasFruit: false, hasPackaging: false });
-    });
-
-    // 1. Cherry lots are always Fruit
-    (allChamberLots || []).forEach(lot => {
-      if (lot.status === 'Almacenado' && lot.chamberId && lot.binCount > 0) {
-        const entry = map.get(lot.chamberId);
-        if (entry) entry.hasFruit = true;
-      }
-    });
-
-    // 2. OtherFruit Receptions (Fruit vs Packaging)
-    (effectiveOtherFruitReceptions || []).forEach(reception => {
-      const isPkg = reception.clientName?.toUpperCase().includes('VITAFOOD') || 
-                    reception.clientId?.toUpperCase().includes('VITAFOOD') ||
-                    reception.clientName?.toUpperCase().includes('EMBALAJE');
-      (reception.items || []).forEach(it => {
-        if (it.status === 'Almacenado' && it.storageLocation?.chamberId && it.quantity > 0) {
-          const entry = map.get(it.storageLocation.chamberId);
-          if (entry) {
-            if (isPkg) {
-              entry.hasPackaging = true;
-            } else {
-              entry.hasFruit = true;
-            }
-          }
-        }
-      });
-    });
-
-    return map;
-  }, [allChamberLots, otherFruitReceptions]);
+    return computeChamberSanitaryMap(allChamberLots, otherFruitReceptions, packagingReceptions, otherClients);
+  }, [allChamberLots, otherFruitReceptions, packagingReceptions, otherClients]);
 
   const activeClientName = React.useMemo(() => {
     if (!selectedClientId) return null;
@@ -306,16 +275,16 @@ export function OtherFruitStorageTab({ clientId: fixedClientId, onlyPackaging }:
     if (!clientId) return null;
 
     const isItemPackaging = Boolean(
+      isPackaging(item.clientName) ||
+      (clientId && isPackaging(clientId)) ||
       item.clientName?.toUpperCase().includes('VITAFOOD') ||
-      item.clientName?.toUpperCase().includes('EMBALAJE')
+      item.clientName?.toUpperCase().includes('EMBALAJE') ||
+      item.clientName?.toUpperCase().includes('HORTIFEEDS')
     );
 
-    // REGLA SANITARIA: Si es embalaje, la cámara NO puede tener fruta activa.
-    const sanitary = chamberSanitaryMap.get(lastUsedChamberId);
-    if (isItemPackaging && sanitary?.hasFruit) {
-      return null;
-    }
-    if (!isItemPackaging && sanitary?.hasPackaging) {
+    // REGLA SANITARIA BIDIRECCIONAL: Inocuidad (Fruta no con embalaje, Embalaje no con fruta)
+    const itemKind = isItemPackaging ? 'packaging' : 'fruit';
+    if (!checkSanitaryCompatibility(lastUsedChamberId, itemKind, chamberSanitaryMap).compatible) {
       return null;
     }
 
@@ -439,7 +408,22 @@ export function OtherFruitStorageTab({ clientId: fixedClientId, onlyPackaging }:
       return;
     }
 
-    const isTargetPkg = isPackagingClient(originalReception);
+    const isTargetPkg = isPackagingClient(originalReception) || isPackaging(originalReception.clientName);
+
+    // Validación estricta de inocuidad bidireccional (Fruta vs Embalajes)
+    if (!isWarehouse && chamberId) {
+      const itemKind = isTargetPkg ? 'packaging' : 'fruit';
+      const check = checkSanitaryCompatibility(chamberId, itemKind, chamberSanitaryMap);
+      if (!check.compatible) {
+        toast({
+          variant: 'destructive',
+          title: 'Incompatibilidad de Inocuidad',
+          description: check.reason || 'No se puede almacenar en esta cámara por reglas de inocuidad.',
+        });
+        return;
+      }
+    }
+
     const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
 
     // Offline / Modo Cámara for packaging & Vitafood items

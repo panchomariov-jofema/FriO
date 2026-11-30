@@ -11,7 +11,9 @@ import { Button } from '@/components/ui/button';
 import type { ChamberLot, OtherFruitReception } from '@/lib/types';
 import { chambersConfig } from '@/lib/chambers-config';
 import { useFirestoreCollection } from '@/hooks/use-firestore-collection';
-import { getSortedCoordinates, getEffectiveChamberConfig } from '@/lib/utils';
+import { getSortedCoordinates, getEffectiveChamberConfig, cn } from '@/lib/utils';
+import { useToast } from '@/hooks/use-toast';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 
 interface StoreInChamberDialogProps {
   lot: ChamberLot | null;
@@ -31,6 +33,7 @@ const storeSchema = z.object({
 type StoreFormValues = z.infer<typeof storeSchema>;
 
 export function StoreInChamberDialog({ lot, open, onOpenChange, onStore, allChamberLots, allOtherFruitReceptions, chamberStrategies = {} }: StoreInChamberDialogProps) {
+  const { toast } = useToast();
   const form = useForm<StoreFormValues>({
     resolver: zodResolver(storeSchema),
     defaultValues: {
@@ -42,8 +45,18 @@ export function StoreInChamberDialog({ lot, open, onOpenChange, onStore, allCham
   const selectedChamberId = form.watch('chamberId');
   const { data: chamberSettings } = useFirestoreCollection<{ id: string; row13Enabled?: boolean; colsKLEnabled?: boolean; colsPQREnabled?: boolean; colsPQRSEnabled?: boolean }>('chamberSettings');
 
+  const sanitaryMap = React.useMemo(() => {
+    return computeChamberSanitaryMap(allChamberLots, allOtherFruitReceptions);
+  }, [allChamberLots, allOtherFruitReceptions]);
+
   const { availableCoordinatesForNewLots, suggestion } = React.useMemo(() => {
     if (!selectedChamberId || !lot) {
+      return { availableCoordinatesForNewLots: [], suggestion: null };
+    }
+
+    // Regla de Inocuidad: Cereza (fruta) no puede almacenarse en una cámara con embalajes
+    const check = checkSanitaryCompatibility(selectedChamberId, 'fruit', sanitaryMap);
+    if (check.isIncompatible) {
       return { availableCoordinatesForNewLots: [], suggestion: null };
     }
 
@@ -110,6 +123,15 @@ export function StoreInChamberDialog({ lot, open, onOpenChange, onStore, allCham
 
 
   const onSubmit = (values: StoreFormValues) => {
+    const check = checkSanitaryCompatibility(values.chamberId, 'fruit', sanitaryMap);
+    if (check.isIncompatible) {
+      toast({
+        variant: 'destructive',
+        title: 'Incompatibilidad Sanitaria (Inocuidad)',
+        description: `Regla de Inocuidad: ${check.reason}. No se permite almacenar fruta en una cámara con embalajes.`
+      });
+      return;
+    }
     onStore(values);
   };
 
@@ -134,9 +156,21 @@ export function StoreInChamberDialog({ lot, open, onOpenChange, onStore, allCham
                     <Select onValueChange={(value) => { field.onChange(value); form.resetField('coordinate'); }} value={field.value}>
                         <FormControl><SelectTrigger><SelectValue placeholder="Seleccione..." /></SelectTrigger></FormControl>
                         <SelectContent>
-                        {Object.values(chambersConfig).map(chamber => (
-                            <SelectItem key={chamber.id} value={chamber.id}>{chamber.name}</SelectItem>
-                        ))}
+                        {Object.values(chambersConfig).map(chamber => {
+                            const check = checkSanitaryCompatibility(chamber.id, 'fruit', sanitaryMap);
+                            return (
+                              <SelectItem key={chamber.id} value={chamber.id} disabled={check.isIncompatible}>
+                                <span className={cn(check.isIncompatible && "text-muted-foreground line-through opacity-60")}>
+                                  {chamber.name}
+                                </span>
+                                {check.isIncompatible && (
+                                  <span className="text-[10px] text-destructive ml-1.5 font-bold">
+                                    ⚠️ [{check.reason}]
+                                  </span>
+                                )}
+                              </SelectItem>
+                            );
+                        })}
                         </SelectContent>
                     </Select>
                     <FormMessage />

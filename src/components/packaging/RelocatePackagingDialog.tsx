@@ -13,7 +13,8 @@ import { useFirestoreCollection } from '@/hooks/use-firestore-collection';
 import type { Warehouse, Aisle, OtherFruitReception, ChamberLot } from '@/lib/types';
 import { chambersConfig } from '@/lib/chambers-config';
 import { naturalSort, getEffectiveChamberConfig, getSortedCoordinates } from '@/lib/utils';
-import { isVitafood } from '@/lib/clients';
+import { isVitafood, isPackaging } from '@/lib/clients';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Warehouse as WarehouseIcon, Snowflake, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -75,55 +76,22 @@ export function RelocatePackagingDialog({ item, open, onOpenChange, onConfirm }:
 
   // Sanitary map: detect which chambers currently contain Fruit vs Packaging
   const chamberSanitaryMap = React.useMemo(() => {
-    const map = new Map<string, { hasFruit: boolean; hasPackaging: boolean; totalUnits: number }>();
-    Object.keys(chambersConfig).forEach(chId => {
-      map.set(chId, { hasFruit: false, hasPackaging: false, totalUnits: 0 });
-    });
-
-    // 1. Cherry lots are Fruit
-    (allChamberLots || []).forEach(lot => {
-      if (lot.status === 'Almacenado' && lot.chamberId && lot.binCount > 0) {
-        const entry = map.get(lot.chamberId);
-        if (entry) {
-          entry.hasFruit = true;
-          entry.totalUnits += lot.binCount;
-        }
-      }
-    });
-
-    // 2. OtherFruit Receptions (Fruit vs Packaging)
-    (otherFruitReceptions || []).forEach(reception => {
-      const isPkg = isVitafood(reception) || reception.clientName?.toUpperCase().includes('EMBALAJE');
-      (reception.items || []).forEach(it => {
-        if (it.status === 'Almacenado' && it.storageLocation?.chamberId && it.quantity > 0) {
-          const entry = map.get(it.storageLocation.chamberId);
-          if (entry) {
-            if (isPkg) {
-              entry.hasPackaging = true;
-            } else {
-              entry.hasFruit = true;
-            }
-            entry.totalUnits += 1;
-          }
-        }
-      });
-    });
-
-    return map;
+    return computeChamberSanitaryMap(allChamberLots, otherFruitReceptions);
   }, [allChamberLots, otherFruitReceptions]);
 
   // List of chambers with segregation status
   const chambersList = React.useMemo(() => {
     return Object.entries(chambersConfig).map(([id, config]) => {
+      const check = checkSanitaryCompatibility(id, 'packaging', chamberSanitaryMap);
+      const hasFruit = check.hasFruit;
+      const isAvailable = check.compatible;
       const sanitary = chamberSanitaryMap.get(id);
-      const hasFruit = !!sanitary?.hasFruit;
-      const isAvailable = !hasFruit;
       return {
         id,
         name: config.name,
         hasFruit,
         isAvailable,
-        totalUnits: sanitary?.totalUnits || 0,
+        totalUnits: (sanitary?.fruitCount || 0) + (sanitary?.packagingCount || 0),
       };
     }).sort((a, b) => naturalSort(a.name, b.name));
   }, [chamberSanitaryMap]);

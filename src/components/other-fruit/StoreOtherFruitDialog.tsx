@@ -11,12 +11,13 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { OtherFruitReception, ChamberLot, OtherFruitReceptionItem, Chamber, ClientStorageConfig, Warehouse, Aisle } from '@/lib/types';
+import { OtherFruitReception, ChamberLot, OtherFruitReceptionItem, Chamber, ClientStorageConfig, Warehouse, Aisle, OtherClient, PackagingReception } from '@/lib/types';
 import { chambersConfig } from '@/lib/chambers-config';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestoreCollection } from '@/hooks/use-firestore-collection';
 import { getSortedCoordinates, getPairedCoordinates, safeToMillis, getEffectiveChamberConfig, cn, naturalSort } from '@/lib/utils';
-import { isFallCreek, isVitafood, isOlmue, binsPerUnit } from '@/lib/clients';
+import { isFallCreek, isVitafood, isOlmue, isPackaging, binsPerUnit } from '@/lib/clients';
+import { computeChamberSanitaryMap, checkSanitaryCompatibility } from '@/lib/sanitary';
 import { RadioGroup, RadioGroupItem } from '../ui/radio-group';
 import { Zap, Warehouse as WarehouseIcon, Snowflake } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -111,6 +112,8 @@ export function StoreOtherFruitDialog({
   const { data: chamberSettings } = useFirestoreCollection<{ id: string; row13Enabled?: boolean; colsKLEnabled?: boolean; colsPQREnabled?: boolean; colsPQRSEnabled?: boolean }>('chamberSettings');
   const { data: warehouses } = useFirestoreCollection<Warehouse>('warehouses');
   const { data: allAisles } = useFirestoreCollection<Aisle>('aisles');
+  const { data: otherClients } = useFirestoreCollection<OtherClient>('otherClients');
+  const { data: packagingReceptions } = useFirestoreCollection<PackagingReception>('packagingReceptions');
 
   const destinationType = form.watch('destinationType') || 'chamber';
   const selectedChamberId = form.watch('chamberId');
@@ -123,6 +126,7 @@ export function StoreOtherFruitDialog({
     : (!selectedWarehouse || !selectedAisle || selectedAisle === '');
   
   const isItemPackaging = Boolean(
+    isPackaging(item) ||
     item?.clientName?.toUpperCase().includes('VITAFOOD') ||
     item?.clientName?.toUpperCase().includes('EMBALAJE')
   );
@@ -142,38 +146,8 @@ export function StoreOtherFruitDialog({
   }, [selectedWarehouse, allAisles, warehouses]);
 
   const chamberSanitaryMap = useMemo(() => {
-    const map = new Map<string, { hasFruit: boolean; hasPackaging: boolean }>();
-    Object.keys(chambersConfig).forEach(chId => {
-      map.set(chId, { hasFruit: false, hasPackaging: false });
-    });
-
-    // 1. Cherry lots are always Fruit
-    (allChamberLots || []).forEach(lot => {
-      if (lot.status === 'Almacenado' && lot.chamberId && lot.binCount > 0) {
-        const entry = map.get(lot.chamberId);
-        if (entry) entry.hasFruit = true;
-      }
-    });
-
-    // 2. Receptions (Fruit vs Packaging)
-    (allReceptions || []).forEach(reception => {
-      const isPkg = reception.clientName?.toUpperCase().includes('VITAFOOD') || reception.clientName?.toUpperCase().includes('EMBALAJE');
-      (reception.items || []).forEach(it => {
-        if (it.status === 'Almacenado' && it.storageLocation?.chamberId && it.quantity > 0) {
-          const entry = map.get(it.storageLocation.chamberId);
-          if (entry) {
-            if (isPkg) {
-              entry.hasPackaging = true;
-            } else {
-              entry.hasFruit = true;
-            }
-          }
-        }
-      });
-    });
-
-    return map;
-  }, [allChamberLots, allReceptions]);
+    return computeChamberSanitaryMap(allChamberLots, allReceptions, packagingReceptions, otherClients);
+  }, [allChamberLots, allReceptions, packagingReceptions, otherClients]);
 
   const capacityPerCoord = useMemo(() => {
     if (!item) return DEFAULT_PALLETS_PER_COORDINATE;
@@ -190,12 +164,13 @@ export function StoreOtherFruitDialog({
       return { availableCoordinates: [], suggestion: null };
     }
 
-    // Incompatibility check for the selected chamber
-    const sanitary = chamberSanitaryMap.get(selectedChamberId);
-    if (isItemPackaging && sanitary?.hasFruit) {
-      return { availableCoordinates: [], suggestion: null };
-    }
-    if (!isItemPackaging && sanitary?.hasPackaging) {
+    // Regla de Inocuidad bidireccional estricta para la cámara seleccionada
+    const sanitaryCheck = checkSanitaryCompatibility(
+      selectedChamberId,
+      isItemPackaging ? 'packaging' : 'fruit',
+      chamberSanitaryMap
+    );
+    if (sanitaryCheck.isIncompatible) {
       return { availableCoordinates: [], suggestion: null };
     }
 
@@ -238,7 +213,8 @@ export function StoreOtherFruitDialog({
     
     (allReceptions || []).forEach(reception => {
         const isFC = isFallCreek(reception);
-        const isPkg = isVitafood(reception) ||
+        const isPkg = isPackaging(reception) ||
+                      isVitafood(reception) ||
                       reception.clientName?.toUpperCase().includes('EMBALAJE');
         const multiplier = binsPerUnit(reception, reception.unit);
 
@@ -456,6 +432,20 @@ export function StoreOtherFruitDialog({
       return;
     }
 
+    const quickSanitary = checkSanitaryCompatibility(
+      selectedChamberId,
+      isItemPackaging ? 'packaging' : 'fruit',
+      chamberSanitaryMap
+    );
+    if (quickSanitary.isIncompatible) {
+      toast({
+        variant: 'destructive',
+        title: 'Incompatibilidad Sanitaria (Inocuidad)',
+        description: `Regla de Inocuidad: ${quickSanitary.reason}. No se permite mezclar fruta con embalajes.`
+      });
+      return;
+    }
+
     const values = form.getValues();
     const qtyPerLocation = Math.min(values.quantityPerLocation || capacityPerCoord, capacityPerCoord);
     const totalQuantity = values.totalQuantity || item.quantity;
@@ -509,6 +499,19 @@ export function StoreOtherFruitDialog({
     if (values.destinationType === 'chamber') {
       if (!values.chamberId || !values.coordinate || !values.coordinate.trim()) {
         toast({ variant: 'destructive', title: 'Ubicación Incompleta', description: 'Debe seleccionar una cámara y una coordenada válida.' });
+        return;
+      }
+      const submitSanitary = checkSanitaryCompatibility(
+        values.chamberId,
+        isItemPackaging ? 'packaging' : 'fruit',
+        chamberSanitaryMap
+      );
+      if (submitSanitary.isIncompatible) {
+        toast({
+          variant: 'destructive',
+          title: 'Incompatibilidad Sanitaria (Inocuidad)',
+          description: `Regla de Inocuidad: ${submitSanitary.reason}. No se permite mezclar fruta con embalajes.`
+        });
         return;
       }
       localStorage.setItem('frio_last_chamber_id', values.chamberId);
@@ -648,9 +651,13 @@ export function StoreOtherFruitDialog({
                         <FormControl><SelectTrigger><SelectValue placeholder="Seleccione..." /></SelectTrigger></FormControl>
                         <SelectContent>
                         {Object.values(chambersConfig).map(chamber => {
-                            const sanitary = chamberSanitaryMap.get(chamber.id);
-                            const isIncompatible = isItemPackaging ? sanitary?.hasFruit : sanitary?.hasPackaging;
-                            const reason = isItemPackaging ? 'Incompatible (Tiene Fruta)' : 'Incompatible (Tiene Embalaje)';
+                            const check = checkSanitaryCompatibility(
+                              chamber.id,
+                              isItemPackaging ? 'packaging' : 'fruit',
+                              chamberSanitaryMap
+                            );
+                            const isIncompatible = check.isIncompatible;
+                            const reason = check.reason;
 
                             return (
                                 <SelectItem key={chamber.id} value={chamber.id} disabled={isIncompatible}>
