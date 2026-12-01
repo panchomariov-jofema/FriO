@@ -90,8 +90,8 @@ export const getAllowedComodinCols = (
   }
   if (chamberId === 'CAMARA-3') {
     return colsKLEnabled 
-      ? ['A', 'B', 'C', 'D', 'E', 'H', 'I', 'J', 'K', 'L'] 
-      : ['A', 'B', 'C', 'D', 'E', 'H', 'I', 'J'];
+      ? ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'] 
+      : ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
   }
   return ['A', 'B', 'C', 'H', 'I', 'J'];
 };
