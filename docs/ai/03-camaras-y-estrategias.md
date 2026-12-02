@@ -5,7 +5,8 @@ Archivos: `src/lib/chambers-config.ts` (estática), `src/lib/utils.ts` (orden de
 ## Cámaras
 | Cámara | Columnas | Filas | Capacidad base | Notas |
 |---|---|---|---|---|
-| CAMARA-1..2 | A–J (10) | 1–14 | 800 | Filas 13-14 bloqueadas por defecto |
+| CAMARA-1 | A–J (10) | 1–15 | 800 | Fila 15 agregada. Switch "Filas 13 a 15" desbloquea A-J completo (D13-15..G13-15 inclusive) |
+| CAMARA-2 | A–J (10) | 1–14 | 800 | Filas 13-14 bloqueadas por defecto |
 | CAMARA-3 | A–J (10) + K, L opc. | 1–15 | 800 (+160) | Fila 15 agregada. Switch "Filas 13 a 15" desbloquea A-J (incl. F13-15 y G13-15) + K, L si `colsKLEnabled` |
 | CAMARA-4 | A–O (15) | 1–15 | 1500 | Fila 15 agregada. Switch "Filas 13 a 15" desbloquea A-O completo (D13-14..L13-14 inclusive) |
 | CAMARA-4 | + P, Q, R, S opcionales | | +400 | Si `chamberSettings/CAMARA-4.colsPQRSEnabled` |

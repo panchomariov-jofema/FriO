@@ -376,7 +376,7 @@ export function OlmueAutoStorageDialog({
     }
   };
 
-  const isChamber4 = selectedChamberId === 'CAMARA-3' || selectedChamberId === 'CAMARA-4';
+  const isChamber4 = selectedChamberId === 'CAMARA-1' || selectedChamberId === 'CAMARA-3' || selectedChamberId === 'CAMARA-4';
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

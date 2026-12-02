@@ -88,6 +88,9 @@ export const getAllowedComodinCols = (
   if (isLargeChamber) {
     return ['A', 'B', 'C', 'M', 'N', 'O'];
   }
+  if (chamberId === 'CAMARA-1') {
+    return ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+  }
   if (chamberId === 'CAMARA-3') {
     return colsKLEnabled 
       ? ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'] 
@@ -107,8 +110,8 @@ export const chambersConfig: ChambersConfig = {
         name: 'CÁMARA 1',
         capacity: 800,
         columns: columns1to3,
-        rows,
-        blocked: blocked1to3,
+        rows: rowsChamber4,
+        blocked: blocked3,
     },
     'CAMARA-2': {
         id: 'CAMARA-2',

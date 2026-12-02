@@ -1208,7 +1208,7 @@ export default function CamarasPage() {
                                                 className="scale-75 data-[state=checked]:bg-amber-500"
                                             />
                                             <label htmlFor={`row13-${chamberId}`} className="text-[10px] font-black uppercase tracking-wider text-muted-foreground cursor-pointer select-none">
-                                                {(chamberId === 'CAMARA-3' || chamberId === 'CAMARA-4') ? 'Filas 13 a 15' : 'Fila 13 y 14'}
+                                                {(chamberId === 'CAMARA-1' || chamberId === 'CAMARA-3' || chamberId === 'CAMARA-4') ? 'Filas 13 a 15' : 'Fila 13 y 14'}
                                             </label>
                                         </div>
                                         {chamberId === 'CAMARA-3' && (

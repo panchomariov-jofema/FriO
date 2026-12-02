@@ -34,7 +34,8 @@ import {
     enqueueOfflineAction, 
     saveActiveManifestBackup, 
     getActiveManifestBackup, 
-    applyOfflineQueueToManifest 
+    applyOfflineQueueToManifest,
+    normalizeUmp
 } from '@/lib/vitafood-offline-sync';
 import { OfflineSyncIndicator, useOfflineSync } from './OfflineSyncIndicator';
 
@@ -284,6 +285,63 @@ export function VitafoodReceptionWorkflow({
         }
     };
 
+    const checkVitafoodDuplicates = React.useCallback((guia: string, rawUmps: string[]) => {
+        const activeItemStatuses = new Set(['Pendiente de recibir', 'Recibido', 'Pendiente de almacenar', 'Almacenado']);
+        const vitafoodReceptions = (allReceptions || []).filter(r =>
+            r.clientName?.toUpperCase().includes('VITAFOOD') || r.clientId === selectedClient?.clientId
+        );
+
+        const normalizedGuia = guia.trim().toUpperCase();
+        const duplicateGuiaDoc = normalizedGuia
+            ? vitafoodReceptions.find(r =>
+                (r.document || '').trim().toUpperCase() === normalizedGuia &&
+                r.status !== 'Cerrado' &&
+                r.status !== 'Despachado'
+            ) || null
+            : null;
+
+        const existingUmpMap = new Map<string, { document: string; status: string }>();
+        vitafoodReceptions.forEach(r => {
+            (r.items || []).forEach(it => {
+                if (!activeItemStatuses.has(it.status)) return;
+                const u = normalizeUmp(it.palletId || it.containerId);
+                if (u && !existingUmpMap.has(u)) {
+                    existingUmpMap.set(u, { document: r.document || '-', status: it.status });
+                }
+            });
+        });
+
+        const duplicateUmps: { ump: string; document: string; status: string }[] = [];
+        const seenInBatch = new Set<string>();
+        const internalDuplicateUmps: string[] = [];
+
+        rawUmps.forEach(raw => {
+            const u = normalizeUmp(raw);
+            if (!u) return;
+            if (seenInBatch.has(u) && !internalDuplicateUmps.includes(u)) {
+                internalDuplicateUmps.push(u);
+            }
+            seenInBatch.add(u);
+
+            const match = existingUmpMap.get(u);
+            if (match && !duplicateUmps.some(d => d.ump === u)) {
+                duplicateUmps.push({ ump: u, document: match.document, status: match.status });
+            }
+        });
+
+        return {
+            duplicateGuiaDoc,
+            duplicateUmps,
+            internalDuplicateUmps,
+            hasConflict: Boolean(duplicateGuiaDoc || duplicateUmps.length > 0 || internalDuplicateUmps.length > 0)
+        };
+    }, [allReceptions, selectedClient]);
+
+    const importDuplicateCheck = React.useMemo(() => {
+        if (!previewData) return null;
+        return checkVitafoodDuplicates(customGuiaNumber, previewData.rows.map(r => r.ump));
+    }, [previewData, customGuiaNumber, checkVitafoodDuplicates]);
+
     // Confirm Pre-Reception Import into Firestore
     const handleConfirmImport = async () => {
         if (!previewData || !firestore || !selectedClient) {
@@ -301,6 +359,27 @@ export function VitafoodReceptionWorkflow({
                 variant: 'destructive',
                 title: 'N° de Guía Obligatorio',
                 description: 'Debe ingresar el número de Guía de Despacho antes de confirmar.'
+            });
+            return;
+        }
+
+        const dupCheck = checkVitafoodDuplicates(guiaFinal, previewData.rows.map(r => r.ump));
+        if (dupCheck.hasConflict) {
+            const reasons: string[] = [];
+            if (dupCheck.duplicateGuiaDoc) {
+                reasons.push(`La Guía ${guiaFinal} ya existe en el sistema (${dupCheck.duplicateGuiaDoc.status}).`);
+            }
+            if (dupCheck.duplicateUmps.length > 0) {
+                const sample = dupCheck.duplicateUmps.slice(0, 3).map(d => d.ump).join(', ');
+                reasons.push(`${dupCheck.duplicateUmps.length} UMP(s) ya existen activos (${sample}${dupCheck.duplicateUmps.length > 3 ? '...' : ''}).`);
+            }
+            if (dupCheck.internalDuplicateUmps.length > 0) {
+                reasons.push(`El archivo contiene UMPs repetidos (${dupCheck.internalDuplicateUmps.slice(0, 3).join(', ')}).`);
+            }
+            toast({
+                variant: 'destructive',
+                title: '⚠️ Orden o UMPs Duplicados',
+                description: reasons.join(' ')
             });
             return;
         }
@@ -760,6 +839,17 @@ export function VitafoodReceptionWorkflow({
                 variant: 'destructive',
                 title: 'Campos Incompletos',
                 description: 'Debe ingresar Producto, UMP, Lote y una Cantidad válida.'
+            });
+            return;
+        }
+
+        const manualDupCheck = checkVitafoodDuplicates('', [manualUmp]);
+        if (manualDupCheck.duplicateUmps.length > 0) {
+            const existing = manualDupCheck.duplicateUmps[0];
+            toast({
+                variant: 'destructive',
+                title: '⚠️ UMP Ya Existe',
+                description: `El UMP ${existing.ump} ya está registrado en la Guía ${existing.document} (Estado: ${existing.status}).`
             });
             return;
         }
@@ -1871,6 +1961,35 @@ export function VitafoodReceptionWorkflow({
                                 </div>
                             </div>
 
+                            {importDuplicateCheck?.hasConflict && (
+                                <Alert variant="destructive" className="border-2">
+                                    <AlertTriangle className="h-4 w-4" />
+                                    <AlertTitle className="font-black">Carga Bloqueada: Guía o UMPs ya existen</AlertTitle>
+                                    <AlertDescription className="text-xs space-y-1 mt-1">
+                                        {importDuplicateCheck.duplicateGuiaDoc && (
+                                            <p>
+                                                • La Guía <strong>{customGuiaNumber.trim()}</strong> ya existe activa en el sistema (Estado: <strong>{importDuplicateCheck.duplicateGuiaDoc.status}</strong>, {importDuplicateCheck.duplicateGuiaDoc.items?.length || 0} pallets).
+                                            </p>
+                                        )}
+                                        {importDuplicateCheck.duplicateUmps.length > 0 && (
+                                            <p>
+                                                • <strong>{importDuplicateCheck.duplicateUmps.length}</strong> UMP(s) ya existen activos en Recepción, Almacenamiento o Stock:{' '}
+                                                <span className="font-mono">
+                                                    {importDuplicateCheck.duplicateUmps.slice(0, 6).map(d => `${d.ump} (${d.status})`).join(', ')}
+                                                    {importDuplicateCheck.duplicateUmps.length > 6 ? ` y ${importDuplicateCheck.duplicateUmps.length - 6} más` : ''}
+                                                </span>.
+                                            </p>
+                                        )}
+                                        {importDuplicateCheck.internalDuplicateUmps.length > 0 && (
+                                            <p>
+                                                • El archivo contiene UMPs repetidos internamente:{' '}
+                                                <span className="font-mono">{importDuplicateCheck.internalDuplicateUmps.slice(0, 6).join(', ')}</span>.
+                                            </p>
+                                        )}
+                                    </AlertDescription>
+                                </Alert>
+                            )}
+
                             {/* Table of extracted pallets */}
                             <div className="rounded-xl border overflow-hidden">
                                 <Table>
@@ -1885,16 +2004,28 @@ export function VitafoodReceptionWorkflow({
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
-                                        {previewData.rows.map((row, idx) => (
-                                            <TableRow key={idx}>
+                                        {previewData.rows.map((row, idx) => {
+                                            const normRowUmp = normalizeUmp(row.ump);
+                                            const isUmpDuplicated = Boolean(
+                                                normRowUmp && (
+                                                    importDuplicateCheck?.duplicateUmps.some(d => d.ump === normRowUmp) ||
+                                                    importDuplicateCheck?.internalDuplicateUmps.includes(normRowUmp)
+                                                )
+                                            );
+                                            return (
+                                            <TableRow key={idx} className={isUmpDuplicated ? 'bg-destructive/10' : undefined}>
                                                 <TableCell className="text-center font-mono text-xs">{row.palletNumber || idx + 1}</TableCell>
                                                 <TableCell className="font-mono text-xs font-semibold">{row.material}</TableCell>
                                                 <TableCell className="text-xs max-w-[180px] truncate" title={row.description}>{row.description}</TableCell>
                                                 <TableCell className="font-mono text-xs">{row.lote || '—'}</TableCell>
-                                                <TableCell className="font-mono text-xs font-bold text-primary">{row.ump}</TableCell>
+                                                <TableCell className={cn("font-mono text-xs font-bold", isUmpDuplicated ? "text-destructive" : "text-primary")}>
+                                                    {row.ump}
+                                                    {isUmpDuplicated && <span className="ml-1.5 text-[10px] uppercase font-black">(Duplicado)</span>}
+                                                </TableCell>
                                                 <TableCell className="text-right font-black text-xs">{row.quantity} {row.unit}</TableCell>
                                             </TableRow>
-                                        ))}
+                                            );
+                                        })}
                                     </TableBody>
                                 </Table>
                             </div>
@@ -1907,7 +2038,7 @@ export function VitafoodReceptionWorkflow({
                         </Button>
                         <Button
                             onClick={handleConfirmImport}
-                            disabled={isConfirmingImport || !customGuiaNumber.trim()}
+                            disabled={isConfirmingImport || !customGuiaNumber.trim() || Boolean(importDuplicateCheck?.hasConflict)}
                             className="w-full sm:w-auto font-black shadow-md gap-2 bg-primary hover:bg-primary/90 text-primary-foreground h-11"
                         >
                             {isConfirmingImport ? (
